@@ -1,188 +1,159 @@
 # PureThermal UVC Capture Examples
 
-The [PureThermal 1 FLIR Lepton development board](https://groupgets.com/manufacturers/groupgets-labs/products/pure-thermal-1-flir-lepton-dev-kit)
-by GroupGets supports the USB video class (UVC), and this makes it very easy to capture thermal imaging data
-from a host PC using standard tools and libraries. If you want to prototype quickly, your application demands
-increasing processing power, or you simply don't want to hack on the firmware, check out these examples to get started.
+GroupGets [PureThermal boards](https://groupgets.com/collections/lepton) with a USB connection (PureThermal 3,
+PureThermal Mini Pro JST-SR, PureThermal Mini USB, PureThermal 2 Shielded, and the earlier PureThermal 1 and 2)
+carry a FLIR Lepton thermal camera and appear on the host as a standard USB video class (UVC) webcam. Plug in the
+USB cable and the board starts reading the Lepton. No driver or firmware work is needed to capture images with standard
+tools and libraries.
 
-[PureThermal 2](https://groupgets.com/manufacturers/getlab/products/purethermal-2-flir-lepton-smart-i-o-module) is
-an evolution of the PureThermal 1 board, in a more embeddable package and including the ability to update device
-firmware over USB. All host-side code leveraging the PureThermal 1 is also compatible with the PureThermal 2.
+This repository collects host-side examples for capturing from these boards. Pick your operating system below for a
+quick start, then the example that fits your project.
+
+| Folder | Language | Operating systems | What it shows |
+| --- | --- | --- | --- |
+| [`python/`](python) | Python with ctypes and OpenCV | Linux, Raspberry Pi, macOS | Raw 16-bit (Y16) radiometric capture and Lepton info through `libuvc`, plain OpenCV capture |
+| [`v4l2/`](v4l2) | C | Linux, Raspberry Pi | Frame grabbing with V4L2, Lepton controls through `uvcdynctrl` |
+| [`mediafoundation/`](mediafoundation) | C++ | Windows | Media Foundation capture, UVC extension unit reads and writes, Y16 and telemetry |
+| [`avfoundation/`](avfoundation) | Objective-C | macOS | AVFoundation preview and recording (`PT1Recorder`) |
+
+- [Linux](#linux)
+- [Raspberry Pi](#raspberry-pi)
+- [Windows](#windows)
+- [macOS](#macos)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
 
 
-## *NOTE* Linux (< 4.0) + V4L (and OpenCV) ##
+## Linux
 
-Linux Kernel versions less than 4.0 don't match the UVC format `UVC_GUID_FORMAT_BGR3` with `V4L2_PIX_FMT_BGR24`.
-Applications that use libv4l and depend on the BGR24 format (such as the `VideoCapture` module of OpenCV) will not
-be able to use this format. Instead, they will use software scaling to convert RGB565 into RGB24/BRG24, at a
-loss in color resolution and with expense to CPU.
+### Quick start
 
+Plug in the board, then find its video device:
 
-## gstreamer (Linux)
+    sudo apt-get install v4l-utils
+    v4l2-ctl --list-devices
 
-No code is required to run this. If you need to install gstreamer:
+The ffmpeg, gstreamer and uvcdynctrl commands below use `/dev/video0`. Replace it with the device listed for the
+PureThermal board.
+
+View a live image with guvcview, a simple webcam viewer that also lets you try the formats and controls:
+
+    sudo apt-get install guvcview
+    guvcview
+
+Or save a single frame with ffmpeg:
+
+    sudo apt-get install ffmpeg
+    ffmpeg -f video4linux2 -i /dev/video0 -vframes 1 -video_size 640x480 test.jpg
+
+### gstreamer
+
+No code is needed. Install gstreamer:
 
     sudo apt-get install gstreamer1.0-tools gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad
 
-To view a live preview:
+View a live preview, asking for the UYVY format so the image is visible:
 
-    gst-launch-1.0 v4l2src device=/dev/video0 ! videoconvert ! xvimagesink
+    gst-launch-1.0 v4l2src device=/dev/video0 ! video/x-raw,format=UYVY \
+    ! videoscale ! videoconvert ! ximagesink
 
-If you wish to use fixed scaling, you can use the `videoscale` element and leverage the
-lighter-weight `ximagesink`:
+To scale to a fixed size:
 
     gst-launch-1.0 v4l2src device=/dev/video0 ! video/x-raw,format=UYVY \
     ! videoscale ! video/x-raw,width=640,height=480 ! videoconvert ! ximagesink
 
-The PureThermal1 can natively capture with the following raw types (and a few more):
+If you leave out the format, gstreamer may pick the raw format and show a black image (see
+[Troubleshooting](#troubleshooting)). The board can natively capture these raw types, among others:
 
-    video/x-raw,format=BGR    *Note that libv4l2 will emulate this type on Linux < 4.0
+    video/x-raw,format=BGR         libv4l2 emulates this type on Linux < 4.0
     video/x-raw,format=RGB16
     video/x-raw,format=GRAY8
-    video/x-raw,format=GRAY16_LE   *RAW IR data, won't look like much on screen due to large range
+    video/x-raw,format=GRAY16_LE   raw IR data, looks nearly black on screen due to its large range
     video/x-raw,format=UYVY
 
-Gstreamer is very powerful and can be used to record video and stills, and even stream to remote
-network locations!
+gstreamer can also record video and stills, and stream to remote network locations.
 
+### Python: uvc-radiometry.py and uvc-deviceinfo.py
 
-## guvcview (Linux)
+These examples use ctypes to call `libuvc` directly instead of the operating system's camera driver, which lets
+them read the raw 16-bit (Y16) data and the Lepton's settings over the UVC extension units.
 
-guvcview is a simple USB webcam viewer for linux, and is a great way to test the different format and
-control capabilities of the PureThermal 1.
+- `uvc-radiometry.py` streams Y16 frames and shows the image with the coldest and hottest points marked in degrees
+  Fahrenheit. It converts each pixel from hundredths of a kelvin, so its temperatures are meaningful only on a
+  radiometric Lepton.
+- `uvc-deviceinfo.py` prints the Lepton's software version, part number and serial number.
 
-    sudo apt-get install guvcview
+Both need the GroupGets fork of libuvc, [groupgets/libuvc](https://github.com/groupgets/libuvc). Install the
+build tools and build it:
 
-Then just run:
+    sudo apt-get update
+    sudo apt-get install build-essential cmake libusb-1.0-0-dev
+    git clone https://github.com/groupgets/libuvc
+    cd libuvc
+    mkdir build
+    cd build
+    cmake ..
+    make && sudo make install
+    sudo ldconfig
 
-    guvcview
+If you don't want to install it system-wide, skip `sudo make install` and `sudo ldconfig`, and run the examples
+with `LD_LIBRARY_PATH` set to the directory that holds the built `libuvc.so`.
 
+Install OpenCV and NumPy for Python 3, then run the examples from this repository's `python/` directory:
 
-## AVFoundation (OS X)
+    sudo apt-get install python3 python3-opencv python3-numpy
+    cd python
+    python3 uvc-deviceinfo.py
+    python3 uvc-radiometry.py
 
-### PT1Recorder
+They may need `sudo` or a udev rule to open the board.
 
-Video preview and capture example leveraging AVFoundation on OS X.
+### Python: opencv-capture.py
 
-Build this example using XCode on OS X, `PT1Recorder.xcodeproj`
+Basic video capture with OpenCV's `cv2.VideoCapture`, through the operating system's camera driver. It tries
+camera indexes 9 down to 0 and opens the first that works, so a built-in webcam at index 0 is usually skipped.
+Press Esc to exit.
 
-
-## MediaFoundation (Windows)
-
-This example shows how to interact with a PureThermal board using the Windows SDK.
-
-* Read UVC extension unit (e.g. Lepton serial number or part number)
-* Write UVC extension unit (e.g. command FFC)
-* Demonstrate selection and acquisition of Y16 data type
-* Demonstrate use of telemetry data
-
-To build this example, you'll need the [Windows 10 SDK](https://developer.microsoft.com/en-US/windows/downloads/windows-10-sdk) and Microsoft Visual Studio. Note that if you have a different version of the SDK installed, you may need to right-click the solution and select the Retarget Solution, or modify the project properties.
-
-Note that in order for the telemetry features to work, you'll need to have the PureThermal firmware version must be 1.2.2 or greater.
-
-
-## Python (OS X, Windows, Linux)
+This script still uses Python 2 syntax and does not run on Python 3. Run it with a Python 2 interpreter that has
+OpenCV installed:
 
     cd python
+    python2 opencv-capture.py
 
-### opencv-capture.py
+### C: V4L2
 
-Basic video capture from the Pure Thermal 1 with the `cv2.VideoCapture` module.
+Install the build tools and the V4L libraries:
 
-Install `python-opencv` if you do not have it already:
-
-    sudo apt-get install python-opencv
-
-Run the example:
-
-    ./opencv-capture.py
-
-See note above for Linux + V4L + OpenCV compatibility.
-
-### uvc-deviceinfo.py
-
-This example uses ctypes to hook into `libuvc` to show a cross-platform way of accessing CCI over USB extensions.
-
-You'll need the modified version of `libuvc` from [groupgets/libuvc](https://github.com/groupgets/libuvc).
-
-    git clone https://github.com/groupgets/libuvc
-    cd libuvc
-    mkdir build
-    cd build
-    cmake ..
-    make && sudo make install
-
-If you don't want to install this system-wide, you can copy the shared library to your working directory.
-
-Then run the example:
-
-    ./uvc-deviceinfo.py
-
-The example prints the Lepton's software and hardware version information.
-
-### uvc-radiometry.py
-
-This example uses ctypes to hook into `libuvc` and circumvents the troubles associated with using OS camera
-capture drivers, particularly on Mac OS X, whose standard capture drivers do not support the Y16 data type
-for grabbing raw sensor data.
-
-This example leverages the Radiometric Lepton 2.5. The same approach can of course modified to support other Leptons as well.
-
-You'll need the modified version of `libuvc` from [groupgets/libuvc](https://github.com/groupgets/libuvc).
-
-    git clone https://github.com/groupgets/libuvc
-    cd libuvc
-    mkdir build
-    cd build
-    cmake ..
-    make && sudo make install
-
-If you don't want to install this system-wide, you can copy the shared library to your working directory.
-
-Then run the example:
-
-    ./uvc-radiometry.py
-
-## C + V4L2 (Linux)
-
-If you don't already have them, install development tools. For Ubuntu, that looks like this:
-
-    sudo apt-get install autotools-dev autoconf build-essential
-
-You'll also want a few support libraries for V4L:
-
+    sudo apt-get install autotools-dev autoconf automake libtool pkg-config build-essential
     sudo apt-get install libv4l-dev v4l-utils
 
-Then:
+Then build:
 
     cd v4l2
     ./autogen.sh
     ./configure
     make
 
-### pt1-v4l2-grab
+#### pt1-v4l2-grab
 
-Shows how to grab frames from video stream, saves 20 of them to disk in ppm format
+Grabs 20 frames from `/dev/video0` and writes each raw YUYV frame, with a PPM header, to `out000.ppm` through
+`out019.ppm` in the current directory, so the files are not ordinary viewable images. The device path is set in the
+source (`dev_name` in `pt1-v4l2-grab.c`).
 
     grab/pt1-v4l2-grab
 
+#### uvcdynctrl
 
-### uvcdynctrl
-
-This code sets up v4l2 controls for Lepton CCI with UVC extension units with libwebcam/uvcdynctrl.
-
-First install uvcdynctrl:
+`v4l2/uvcdynctrl/pt1.xml` maps the Lepton's CCI functions, exposed as UVC extension units, to standard V4L2 controls
+using libwebcam's `uvcdynctrl`. Install it, then load the mapping:
 
     sudo apt-get install uvcdynctrl
-
-Now you can load the control definition file:
-
     cd uvcdynctrl
     uvcdynctrl -v -d /dev/video0 -i pt1.xml
 
-You can now alter Lepton CCI functions using the standard V4L2 APIs. Guvcview is a quick way to try out some of these controls.
+`./load.sh [device] [xml]` does the same, defaulting to `/dev/video0` and `pt1.xml`.
 
-List all controls available:
+The Lepton controls are now available through the standard V4L2 APIs, and guvcview shows them too. List them:
 
     v4l2-ctl -l
 
@@ -201,11 +172,129 @@ List all controls available:
      lep_cid_agc_heq_clip_limit_low 0x0800000d (int)    : min=0 max=65535 step=1 default=0 value=512
     ...
 
-Set a control, for example select a color palette:
+Set a control, for example to select a color palette:
 
     v4l2-ctl -c lep_cid_vid_lut_select=1
 
-Take a look at the Lepton SDK header files for the meanings of enumeration values.
+See the Lepton SDK header files for the meaning of each enumeration value.
+
+
+## Raspberry Pi
+
+A Raspberry Pi running Raspberry Pi OS is a Linux host, so everything in the [Linux](#linux) section applies
+(the quick start, gstreamer, the Python examples and the V4L2 example), except `opencv-capture.py`, which needs
+Python 2, which current Raspberry Pi OS does not package.
+
+### Quick start
+
+    sudo apt-get install v4l-utils guvcview
+    v4l2-ctl --list-devices
+    guvcview
+
+### Raspberry Pi 5: small black line in the image
+
+A small black line in the frame is most often seen on the Raspberry Pi 5. Earlier models are not known to show it.
+Its look and position can change with the output format. It is fixed by updating the Pi 5 bootloader EEPROM:
+
+    sudo apt update
+    sudo apt full-upgrade
+    sudo rpi-eeprom-update -a
+    sudo reboot now
+
+After the reboot, run `sudo rpi-eeprom-update` and check that `CURRENT` matches `LATEST`. If it still reports an
+update available, `rpi-eeprom-update -a` may have flashed an older image from the bootloader directory than the
+newest one.
+
+
+## Windows
+
+### Quick start
+
+The board shows up as a USB webcam, so most webcam applications can display its image.
+
+### Media Foundation (C++)
+
+The [`mediafoundation/`](mediafoundation) example shows how to use a PureThermal board with the Windows SDK:
+
+* Read UVC extension units (for example the Lepton serial number or part number)
+* Write UVC extension units (for example to run a flat field correction, FFC)
+* Select and acquire the Y16 data type
+* Use telemetry data
+
+Build `mediafoundation/PureThermal/PureThermal.sln` with Microsoft Visual Studio and the
+[Windows SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/). The project was created for Windows 10
+SDK 10.0.17134.0 and the Visual Studio 2017 toolset (v141). With a different SDK or Visual Studio version installed,
+right-click the solution and choose Retarget Solution, or change the project properties.
+
+Telemetry needs PureThermal firmware 1.2.2 or later.
+
+### Python
+
+The `libuvc` Python examples load `libuvc` by name on Windows. Running them there needs a Windows build of the
+[groupgets/libuvc](https://github.com/groupgets/libuvc) fork and possibly a libusb-compatible driver for the board,
+which this README does not yet cover.
+
+
+## macOS
+
+### Quick start
+
+The board shows up as a USB camera, so most webcam applications can display its image. For raw 16-bit (Y16)
+data, use the Python `libuvc` examples below, which talk to the board directly instead of through the macOS camera
+driver.
+
+### Python: uvc-radiometry.py and uvc-deviceinfo.py
+
+These call `libuvc` directly. Build and install the
+[groupgets/libuvc](https://github.com/groupgets/libuvc) fork with the same `git clone`, `cmake` and
+`make && sudo make install` steps as in the [Linux](#python-uvc-radiometrypy-and-uvc-deviceinfopy) section. It
+needs CMake and libusb, for example from Homebrew:
+
+    brew install cmake libusb
+
+The examples look for `libuvc.dylib`. Install OpenCV and NumPy for Python 3, then run them from the `python/`
+directory:
+
+    pip3 install opencv-python numpy
+    cd python
+    python3 uvc-deviceinfo.py
+    python3 uvc-radiometry.py
+
+They may need `sudo` to open the board.
+
+### AVFoundation: PT1Recorder
+
+A video preview and recording example built on AVFoundation, lightly modified from Apple's AVRecorder sample.
+Open `avfoundation/PT1Recorder.xcodeproj` in Xcode and build it. See [`avfoundation/readme.md`](avfoundation/readme.md)
+for how it works.
+
+
+## Troubleshooting
+
+### gstreamer shows a black image with white dots at the bottom
+
+Without a format, gstreamer can pick a raw 16-bit mode. The image looks almost black because of the raw
+data's large range, though a hot object in front of the camera shows faintly. On a Lepton 3.x, whose native
+resolution is 160x120, the two extra rows at the bottom in this mode are telemetry data. Add
+`video/x-raw,format=UYVY` to the pipeline as in the [gstreamer](#gstreamer) examples.
+
+### Linux kernels older than 4.0 with V4L and OpenCV
+
+Linux kernels before 4.0 don't match the UVC format `UVC_GUID_FORMAT_BGR3` with `V4L2_PIX_FMT_BGR24`. Applications
+that use libv4l and need BGR24, such as OpenCV's `VideoCapture`, fall back to converting RGB565 to RGB24 or BGR24
+in software, which loses color resolution and costs CPU.
+
+
+## License
+
+This repository is released under the MIT License, see [`LICENSE`](LICENSE), with these exceptions:
+
+- `v4l2/grab/pt1-v4l2-grab.c` is derived from third-party code and keeps the GPL-2.0 terms in its file header.
+- The `avfoundation/PT1Recorder` sources are derived from Apple sample code and keep the Apple sample code license
+  in their file headers.
+- `mediafoundation/` was contributed in 2019, before this repository had a license, and is not covered by the MIT
+  License.
+
 
 Important Note
 ============
