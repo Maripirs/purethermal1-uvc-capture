@@ -9,9 +9,9 @@ body:
 
         This repository is for a PureThermal board connected over USB. For a Lepton read over VoSPI (SPI), use [pylepton](https://github.com/groupgets/pylepton) or [LeptonModule](https://github.com/groupgets/LeptonModule).
 
-        Before filing, please check the [README](https://github.com/groupgets/purethermal1-uvc-capture#readme) and search existing issues, open and closed.
+        Before filing, please check the [README](https://github.com/groupgets/PureThermal-UVC-Capture#readme) and search existing issues, open and closed.
 
-        Problems flashing or updating the board's firmware belong in the [firmware repository](https://github.com/groupgets/purethermal1-firmware/issues).
+        Problems flashing or updating the board's firmware belong in the [firmware repository](https://github.com/groupgets/PureThermal-Firmware/issues).
   - type: dropdown
     id: lepton
     attributes:
