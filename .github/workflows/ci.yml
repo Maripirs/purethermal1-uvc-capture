@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint-python:
+    name: Lint Python examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Install ruff
+        run: pip install ruff==0.17.6
+      - name: Run ruff
+        run: ruff check --output-format=github .
+
+  build-v4l2:
+    name: Build V4L2 example
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool pkg-config build-essential libv4l-dev
+      - name: Build
+        working-directory: v4l2
+        run: |
+          ./autogen.sh
+          ./configure
+          make
+          test -x grab/pt1-v4l2-grab

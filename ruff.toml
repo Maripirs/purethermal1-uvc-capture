@@ -1,0 +1,7 @@
+# Error-level checks only: syntax errors, invalid comparisons, misplaced statements and
+# undefined names. ruff does not flag undefined names in files that use star imports.
+[lint]
+select = ["E9", "F63", "F7", "F82"]
+
+# opencv-capture.py still uses Python 2 print statements.
+exclude = ["python/opencv-capture.py"]
