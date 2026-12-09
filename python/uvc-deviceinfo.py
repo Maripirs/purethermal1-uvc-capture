@@ -5,33 +5,22 @@ from uvctypes import *
 
 def main():
   ctx = POINTER(uvc_context)()
-  dev = POINTER(uvc_device)()
-  devh = POINTER(uvc_device_handle)()
-  ctrl = uvc_stream_ctrl()
 
   res = libuvc.uvc_init(byref(ctx), 0)
   if res < 0:
-    print("uvc_init error")
+    print(format_uvc_error("uvc_init", res))
     exit(1)
 
   try:
-    res = libuvc.uvc_find_device(ctx, byref(dev), PT_USB_VID, PT_USB_PID, 0)
-    if res < 0:
-      print("uvc_find_device error")
-      exit(1)
-
+    devh = open_purethermal_or_exit(ctx)
     try:
-      res = libuvc.uvc_open(dev, byref(devh))
-      if res < 0:
-        print("uvc_open error")
-        exit(1)
-
-      print_device_info(devh)
-
+      ok = print_device_info(devh)
     finally:
-      libuvc.uvc_unref_device(dev)
+      libuvc.uvc_close(devh)
   finally:
     libuvc.uvc_exit(ctx)
+  if not ok:
+    exit(1)
 
 if __name__ == '__main__':
   main()

@@ -18,6 +18,20 @@ jobs:
       - name: Run ruff
         run: ruff check --output-format=github .
 
+  test-python:
+    name: Test Python examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Install NumPy
+        run: pip install numpy
+      - name: Run unit tests
+        working-directory: python
+        run: python -m unittest -v
+
   build-v4l2:
     name: Build V4L2 example
     runs-on: ubuntu-latest
