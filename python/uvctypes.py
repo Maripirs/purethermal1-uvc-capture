@@ -1,19 +1,82 @@
 from ctypes import *
+import os
 import platform
+import sys
+
+# Set LIBUVC_PATH to the full path of the libuvc shared library to load that
+# file instead of searching the default locations.
+LIBUVC_PATH_ENV = "LIBUVC_PATH"
+
+def libuvc_candidates(system=None, env=None, here=None):
+  """Return the libuvc file names and paths to try, in order, for this OS."""
+  if system is None:
+    system = platform.system()
+  if env is None:
+    env = os.environ
+  if here is None:
+    here = os.path.dirname(os.path.abspath(__file__))
+
+  candidates = []
+  if env.get(LIBUVC_PATH_ENV):
+    candidates.append(env[LIBUVC_PATH_ENV])
+
+  if system == 'Linux':
+    # libuvc.so comes with the development files; libuvc.so.0 is the runtime
+    # library that distribution packages such as Debian's libuvc0 install.
+    names = ["libuvc.so", "libuvc.so.0"]
+    candidates += names
+  elif system == 'Darwin':
+    # Homebrew installs libraries to /opt/homebrew/lib on Apple Silicon and
+    # /usr/local/lib on Intel Macs.
+    names = ["libuvc.dylib"]
+    candidates += names
+    candidates += ["/opt/homebrew/lib/libuvc.dylib", "/usr/local/lib/libuvc.dylib"]
+  elif system == 'Windows':
+    # libuvc's CMake target is "uvc", so the DLL is libuvc.dll or uvc.dll
+    # depending on the toolchain.
+    names = ["libuvc.dll", "uvc.dll"]
+    candidates += names
+  else:
+    names = ["libuvc"]
+    candidates += names
+
+  # A copy next to these scripts.
+  candidates += [os.path.join(here, name) for name in names]
+  return candidates
+
+def libuvc_not_found_message(system, tried):
+  lines = ["Error: could not load libuvc. Tried:"]
+  lines += ["  " + path for path in tried]
+  if system == 'Linux':
+    lines.append("Install it from your package manager (on Debian and Ubuntu:"
+                 " sudo apt-get install libuvc0) or build it from https://github.com/libuvc/libuvc.")
+  elif system == 'Darwin':
+    lines.append("Install it with Homebrew (brew install libuvc) or build it from"
+                 " https://github.com/libuvc/libuvc.")
+  elif system == 'Windows':
+    lines.append("Build libuvc from https://github.com/libuvc/libuvc and copy the DLL next to this script.")
+  lines.append("Or set {0} to the full path of the library file.".format(LIBUVC_PATH_ENV))
+  return "\n".join(lines)
+
+def load_libuvc(system=None, env=None, here=None, loader=None):
+  """Load libuvc, trying each candidate in turn. Raises OSError with a hint if none loads."""
+  if system is None:
+    system = platform.system()
+  if loader is None:
+    loader = cdll.LoadLibrary
+  tried = []
+  for candidate in libuvc_candidates(system, env, here):
+    try:
+      return loader(candidate)
+    except OSError as e:
+      tried.append("{0} ({1})".format(candidate, e))
+  raise OSError(libuvc_not_found_message(system, tried))
 
 try:
-  if platform.system() == 'Darwin':
-    libuvc = cdll.LoadLibrary("libuvc.dylib")
-  elif platform.system() == 'Linux':
-    try:
-      libuvc = cdll.LoadLibrary("libuvc.so")
-    except OSError:
-      libuvc = cdll.LoadLibrary("libuvc.so.0")
-  else:
-    libuvc = cdll.LoadLibrary("libuvc")
-except OSError:
-  print("Error: could not find libuvc!")
-  exit(1)
+  libuvc = load_libuvc()
+except OSError as e:
+  print(e, file=sys.stderr)
+  sys.exit(1)
 
 class uvc_context(Structure):
   _fields_ = [("usb_ctx", c_void_p),
@@ -187,11 +250,18 @@ RAD_UNIT_ID = 5
 SYS_UNIT_ID = 6
 VID_UNIT_ID = 7
 
+# enum uvc_frame_format values that are the same in libuvc 0.0.6 and later.
 UVC_FRAME_FORMAT_UYVY = 4
-UVC_FRAME_FORMAT_I420 = 16
 UVC_FRAME_FORMAT_RGB = 5
 UVC_FRAME_FORMAT_BGR = 6
+
+# The value for 16-bit greyscale (Y16) depends on the libuvc build:
+# UVC_FRAME_FORMAT_GRAY16 is 10 in libuvc 0.0.7 and later and 9 in 0.0.6, and
+# the groupgets/libuvc fork calls it UVC_FRAME_FORMAT_Y16 with the value 13.
+# get_y16_stream_ctrl() tries each one and keeps the one that selects the Y16
+# format descriptor.
 UVC_FRAME_FORMAT_Y16 = 10
+UVC_FRAME_FORMAT_Y16_CANDIDATES = (10, 9, 13)
 
 VS_FMT_GUID_GREY = create_string_buffer(
     b"Y8  \x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71", 16
@@ -221,23 +291,89 @@ VS_FMT_GUID_RGB565 = create_string_buffer(
     b"RGBP\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71", 16
 )
 
+FORMAT_GUID_NAMES = {
+  VS_FMT_GUID_GREY.raw: "Y8",
+  VS_FMT_GUID_Y16.raw: "Y16",
+  VS_FMT_GUID_YUYV.raw: "UYVY",
+  VS_FMT_GUID_NV12.raw: "NV12",
+  VS_FMT_GUID_YU12.raw: "I420",
+  VS_FMT_GUID_BGR3.raw: "BGR3",
+  VS_FMT_GUID_RGB565.raw: "RGB565",
+}
+
 libuvc.uvc_get_format_descs.restype = POINTER(uvc_format_desc)
+libuvc.uvc_strerror.restype = c_char_p
+
+LEPTON_STALL_HINT = ("The board stalled the request. The PureThermal firmware does this when it cannot read the value"
+                     " from the Lepton: check that the Lepton is seated in its socket and has booted, then unplug"
+                     " the board and plug it in again.")
+
+def read_extension_unit(devh, unit, control, data, size, name):
+  """Read a Lepton value through a PureThermal extension unit.
+
+  uvc_get_ctrl returns the number of bytes read, or a negative uvc_error_t.
+  Returns 0 on success, otherwise prints why the read failed and returns the
+  error code (or the short byte count).
+  """
+  res = call_extension_unit(devh, unit, control, data, size)
+  if res == size:
+    return 0
+  if res < 0:
+    print("could not read {0}: {1} ({2})".format(name, uvc_error_name(res), res), file=sys.stderr)
+  else:
+    print("could not read {0}: got {1} of {2} bytes".format(name, res, size), file=sys.stderr)
+    res = -1
+  return res
+
+def decode_part_number(raw):
+  """Return the part number text, which the Lepton pads with NUL bytes."""
+  return raw.split(b"\0", 1)[0].decode("ascii", errors="replace")
+
+def decode_serial_number(raw):
+  """Return the Lepton serial number as an integer.
+
+  The Lepton SDK types it as a 64-bit unsigned integer
+  (LEP_SYS_FLIR_SERIAL_NUMBER_T). The PureThermal firmware sends the SDK's
+  value as it is stored on the board's STM32 processor, which is
+  little-endian, and GetThermal reads it the same way.
+  """
+  return int.from_bytes(raw[:8], "little")
 
 def print_device_info(devh):
+  """Print the Lepton's software version, part number and serial number.
+
+  Returns True if all three were read.
+  """
+  errors = []
+
   vers = lep_oem_sw_version()
-  call_extension_unit(devh, OEM_UNIT_ID, 9, byref(vers), 8)
-  print("Version gpp: {0}.{1}.{2} dsp: {3}.{4}.{5}".format(
-    vers.gpp_major, vers.gpp_minor, vers.gpp_build,
-    vers.dsp_major, vers.dsp_minor, vers.dsp_build,
-  ))
+  res = read_extension_unit(devh, OEM_UNIT_ID, 9, byref(vers), 8, "Lepton software version")
+  if res == 0:
+    print("Version gpp: {0}.{1}.{2} dsp: {3}.{4}.{5}".format(
+      vers.gpp_major, vers.gpp_minor, vers.gpp_build,
+      vers.dsp_major, vers.dsp_minor, vers.dsp_build,
+    ))
+  else:
+    errors.append(res)
 
   flir_pn = create_string_buffer(32)
-  call_extension_unit(devh, OEM_UNIT_ID, 8, flir_pn, 32)
-  print("FLIR part #: {0}".format(flir_pn.raw))
+  res = read_extension_unit(devh, OEM_UNIT_ID, 8, flir_pn, 32, "FLIR part number")
+  if res == 0:
+    print("FLIR part #: {0}".format(decode_part_number(flir_pn.raw)))
+  else:
+    errors.append(res)
 
   flir_sn = create_string_buffer(8)
-  call_extension_unit(devh, SYS_UNIT_ID, 3, flir_sn, 8)
-  print("FLIR serial #: {0}".format(repr(flir_sn.raw)))
+  res = read_extension_unit(devh, SYS_UNIT_ID, 3, flir_sn, 8, "FLIR serial number")
+  if res == 0:
+    serial = decode_serial_number(flir_sn.raw)
+    print("FLIR serial #: {0} (0x{0:08x})".format(serial))
+  else:
+    errors.append(res)
+
+  if UVC_ERROR_PIPE in errors:
+    print(LEPTON_STALL_HINT, file=sys.stderr)
+  return not errors
 
 def uvc_iter_formats(devh):
   p_format_desc = libuvc.uvc_get_format_descs(devh)
@@ -254,8 +390,22 @@ def uvc_iter_frames_for_format(devh, format_desc):
 def print_frame_format(devh, frame_desc):
     print("  frame {0}x{1} @ {2}fps".format(frame_desc.wWidth, frame_desc.wHeight, int(1e7 / frame_desc.dwDefaultFrameInterval)))
 
+def format_guid(format_desc):
+  """Return all 16 bytes of the format GUID.
+
+  Reading the c_char array field directly stops at the first NUL byte.
+  """
+  return string_at(addressof(format_desc) + uvc_format_desc.guidFormat.offset, 16)
+
+def format_name(guid):
+  """Name a format GUID the PureThermal firmware lists, or show it in hex."""
+  name = FORMAT_GUID_NAMES.get(bytes(guid))
+  if name:
+    return name
+  return "unknown format (GUID {0})".format(bytes(guid).hex())
+
 def print_device_format(devh, format_desc):
-    print("format: {0}".format(format_desc.guidFormat[0:4]))
+    print("format: {0}".format(format_name(format_guid(format_desc))))
     for frame_desc in uvc_iter_frames_for_format(devh, format_desc):
         print_frame_format(devh, frame_desc)
 
@@ -263,8 +413,220 @@ def print_device_formats(devh):
     for format_desc in uvc_iter_formats(devh):
         print_device_format(devh, format_desc)
 
-def uvc_get_frame_formats_by_guid(devh, vs_fmt_guid):
+def uvc_find_format_by_guid(devh, vs_fmt_guid):
   for format_desc in uvc_iter_formats(devh):
     if vs_fmt_guid[0:4] == format_desc.guidFormat[0:4]:
-      return [fmt for fmt in uvc_iter_frames_for_format(devh, format_desc)]
-  return []
+      return format_desc
+  return None
+
+def uvc_get_frame_formats_by_guid(devh, vs_fmt_guid):
+  format_desc = uvc_find_format_by_guid(devh, vs_fmt_guid)
+  if format_desc is None:
+    return []
+  return [fmt for fmt in uvc_iter_frames_for_format(devh, format_desc)]
+
+def get_y16_stream_ctrl(devh, format_desc, frame_desc, candidates=UVC_FRAME_FORMAT_Y16_CANDIDATES):
+  """Negotiate a Y16 stream for frame_desc.
+
+  Returns (ctrl, frame_format_value), or (None, None) if libuvc accepted none
+  of the candidate enum values for the Y16 format descriptor.
+  """
+  fps = int(1e7 / frame_desc.dwDefaultFrameInterval)
+  for value in candidates:
+    ctrl = uvc_stream_ctrl()
+    res = libuvc.uvc_get_stream_ctrl_format_size(devh, byref(ctrl), value,
+      frame_desc.wWidth, frame_desc.wHeight, fps)
+    # A value can match a different format of the same size (for example
+    # GRAY8), so also check that libuvc picked the Y16 format descriptor.
+    if res == 0 and ctrl.bFormatIndex == format_desc.bFormatIndex:
+      return ctrl, value
+  return None, None
+
+
+# uvc_error_t values used below (libuvc.h, enum uvc_error).
+UVC_SUCCESS = 0
+UVC_ERROR_INVALID_PARAM = -2
+UVC_ERROR_ACCESS = -3
+UVC_ERROR_NO_DEVICE = -4
+UVC_ERROR_BUSY = -6
+UVC_ERROR_PIPE = -9
+UVC_ERROR_NOT_SUPPORTED = -12
+UVC_ERROR_OTHER = -99
+
+UDEV_RULE = ('SUBSYSTEM=="usb", ATTRS{{idVendor}}=="{0:04x}", ATTRS{{idProduct}}=="{1:04x}", MODE="0666"'
+             .format(PT_USB_VID, PT_USB_PID))
+
+def uvc_error_hint(call, code, system=None):
+  """Return a suggestion for a failed uvc_open or uvc_start_streaming call."""
+  if system is None:
+    system = platform.system()
+
+  if code == UVC_ERROR_ACCESS:
+    if system == 'Linux':
+      return ("Your user may not have permission to use the board over USB. Run with sudo, or add a udev rule:\n"
+              "  echo '{0}' | sudo tee /etc/udev/rules.d/99-purethermal.rules\n"
+              "  sudo udevadm control --reload-rules\n"
+              "then unplug the board and plug it in again.".format(UDEV_RULE))
+    if system == 'Darwin':
+      return ("On macOS, libusb may need root to take the board from the system camera driver."
+              " uvc-deviceinfo.py can be run with sudo. Before streaming with sudo, read the macOS section of the"
+              " README: on macOS 26 and later, streaming through libusb 1.0.28 or later may crash macOS.")
+  if system == 'Windows' and call == 'uvc_open':
+    return ("On Windows, libusb opens a device only through a driver it supports, such as WinUSB."
+            " Zadig (https://zadig.akeo.ie) can install one. See https://github.com/libusb/libusb/wiki/Windows.")
+  if code == UVC_ERROR_BUSY:
+    return "Another program may be using the board. Close other camera applications and try again."
+  if code == UVC_ERROR_NO_DEVICE:
+    return "The board is no longer connected. Plug it in again and retry."
+  if system == 'Linux' and call == 'uvc_start_streaming' and code == UVC_ERROR_OTHER:
+    return ("If another USB camera is streaming, the USB bus may not have room for both:"
+            " check dmesg for \"Not enough bandwidth\". Otherwise unplug the board, plug it in again, and retry.")
+  if call in ('uvc_open', 'uvc_start_streaming'):
+    return "Unplug the board, plug it in again, and retry."
+  return ""
+
+def uvc_error_name(code):
+  try:
+    return libuvc.uvc_strerror(code).decode(errors="replace")
+  except Exception:
+    return "error"
+
+def format_uvc_error(call, code, system=None):
+  message = "{0} failed: {1} ({2})".format(call, uvc_error_name(code), code)
+  hint = uvc_error_hint(call, code, system)
+  return message + "\n" + hint if hint else message
+
+def _decode(value):
+  return value.decode(errors="replace") if value else ""
+
+def describe_device(manufacturer, product, serial):
+  # Without permission to open the board, libuvc cannot read its strings.
+  if not (manufacturer or product or serial):
+    return "PureThermal board (USB ID {0:04x}:{1:04x})".format(PT_USB_VID, PT_USB_PID)
+  return "{0} {1} (serial {2})".format(manufacturer, product, serial)
+
+def open_purethermal(ctx):
+  """Open the first PureThermal board that libuvc can open.
+
+  Returns (devh, description) on success. On failure returns (None, error),
+  where error is a (libuvc call, error code) pair, or None if no board with
+  the PureThermal USB IDs was found.
+  """
+  dev_list = POINTER(c_void_p)()
+  res = libuvc.uvc_get_device_list(ctx, byref(dev_list))
+  if res != UVC_SUCCESS:
+    return None, ("uvc_get_device_list", res)
+
+  last_error = None
+  try:
+    i = 0
+    while dev_list[i]:
+      dev = cast(dev_list[i], POINTER(uvc_device))
+      i += 1
+
+      desc = POINTER(uvc_device_descriptor)()
+      if libuvc.uvc_get_device_descriptor(dev, byref(desc)) != UVC_SUCCESS:
+        continue
+      try:
+        if (desc.contents.idVendor, desc.contents.idProduct) != (PT_USB_VID, PT_USB_PID):
+          continue
+        description = describe_device(_decode(desc.contents.manufacturer),
+          _decode(desc.contents.product), _decode(desc.contents.serialNumber))
+      finally:
+        libuvc.uvc_free_device_descriptor(desc)
+
+      devh = POINTER(uvc_device_handle)()
+      res = libuvc.uvc_open(dev, byref(devh))
+      if res == UVC_SUCCESS:
+        return devh, description
+      print("could not open {0}: {1} ({2})".format(description, uvc_error_name(res), res), file=sys.stderr)
+      last_error = ("uvc_open", res)
+  finally:
+    # uvc_open holds its own reference to the opened device.
+    libuvc.uvc_free_device_list(dev_list, 1)
+
+  return None, last_error
+
+def open_purethermal_or_exit(ctx):
+  devh, result = open_purethermal(ctx)
+  if devh:
+    print("device opened: {0}".format(result))
+    return devh
+  if result is None:
+    print("No PureThermal board found (USB ID {0:04x}:{1:04x}). Check the USB cable and connection.".format(
+      PT_USB_VID, PT_USB_PID), file=sys.stderr)
+  else:
+    print(format_uvc_error(result[0], result[1]), file=sys.stderr)
+  sys.exit(1)
+
+
+# On macOS 26, streaming through libusb 1.0.28 or later can trigger a kernel
+# panic in the macOS USB driver when libuvc selects the isochronous streaming
+# interface. libusb 1.0.28 added the call that reaches it.
+LIBUSB_MACOS_PANIC_URL = "https://github.com/libusb/libusb/issues/1762"
+LIBUSB_MACOS_PANIC_FIRST = (1, 0, 28)
+MACOS_PANIC_FIRST_MAJOR = 26
+# Darwin 25 is macOS 26.
+DARWIN_PANIC_FIRST_MAJOR = 25
+
+class libusb_version_struct(Structure):
+  _fields_ = [("major", c_uint16),
+              ("minor", c_uint16),
+              ("micro", c_uint16),
+              ("nano", c_uint16),
+              ("rc", c_char_p),
+              ("describe", c_char_p)]
+
+def libusb_version(libs=None):
+  """Return the (major, minor, micro) version of the libusb that libuvc uses, or None.
+
+  libuvc loads libusb as a dependency, so libusb_get_version can be looked up
+  through libuvc or among the libraries already loaded into the process.
+  Calling it does not open any device.
+  """
+  if libs is None:
+    libs = [libuvc]
+    try:
+      libs.append(CDLL(None))
+    except (OSError, TypeError):
+      pass
+  for lib in libs:
+    try:
+      get_version = lib.libusb_get_version
+    except AttributeError:
+      continue
+    get_version.argtypes = []
+    get_version.restype = POINTER(libusb_version_struct)
+    version = get_version()
+    if version:
+      return (version.contents.major, version.contents.minor, version.contents.micro)
+  return None
+
+def _major(version):
+  try:
+    return int(version.split(".")[0])
+  except (AttributeError, ValueError):
+    return None
+
+def is_macos_26_or_later(mac_version, darwin_release):
+  """Decide from platform.mac_ver()[0] and platform.release().
+
+  The Darwin kernel version is checked too in case mac_ver() reports an older
+  compatibility version number.
+  """
+  mac_major = _major(mac_version)
+  darwin_major = _major(darwin_release)
+  return ((mac_major is not None and mac_major >= MACOS_PANIC_FIRST_MAJOR) or
+          (darwin_major is not None and darwin_major >= DARWIN_PANIC_FIRST_MAJOR))
+
+def macos_streaming_risk(system, mac_version, darwin_release, usb_version):
+  """Return why streaming may crash this Mac, or None if the known crash does not apply."""
+  if system != 'Darwin' or not is_macos_26_or_later(mac_version, darwin_release):
+    return None
+  known = ("On macOS 26 and later, streaming through libusb {0} or later may crash macOS (kernel panic):"
+           " see {1}".format(".".join(str(n) for n in LIBUSB_MACOS_PANIC_FIRST), LIBUSB_MACOS_PANIC_URL))
+  if usb_version is None:
+    return "Could not find out which libusb version libuvc uses. " + known
+  if tuple(usb_version) >= LIBUSB_MACOS_PANIC_FIRST:
+    return "libuvc uses libusb {0}. {1}".format(".".join(str(n) for n in usb_version), known)
+  return None
