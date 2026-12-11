@@ -183,6 +183,7 @@ LEPTON_REPLIES = {
   (uvctypes.OEM_UNIT_ID, 9): bytes([3, 3, 26, 3, 3, 26, 0, 0]),
   (uvctypes.OEM_UNIT_ID, 8): b"500-0771-01" + b"\0" * 21,
   (uvctypes.SYS_UNIT_ID, 3): bytes.fromhex("3111370100000000"),
+  (uvctypes.SYS_UNIT_ID, 19): bytes([0, 0, 0, 0]),
 }
 
 
@@ -231,6 +232,7 @@ class DeviceInfoTest(unittest.TestCase):
     ok, out, err = self.run_device_info(LEPTON_REPLIES)
     self.assertTrue(ok)
     self.assertIn("Version gpp: 3.3.26 dsp: 3.3.26", out)
+    self.assertIn("Gain mode: High\n", out)
     self.assertEqual(err, "")
 
   def test_part_number_and_serial_are_decoded(self):
@@ -263,6 +265,111 @@ class DeviceInfoTest(unittest.TestCase):
     ok, _, err = self.run_device_info(replies)
     self.assertFalse(ok)
     self.assertIn("got 2 of 8 bytes", err)
+
+  def test_failed_gain_mode_read(self):
+    replies = dict(LEPTON_REPLIES)
+    replies[(uvctypes.SYS_UNIT_ID, 19)] = uvctypes.UVC_ERROR_PIPE
+    ok, out, err = self.run_device_info(replies)
+    self.assertFalse(ok)
+    self.assertIn("FLIR serial #", out)
+    self.assertNotIn("Gain mode", out)
+    self.assertIn("could not read gain mode: Pipe error (-9)", err)
+    # The other reads worked, so the Lepton is not unseated.
+    self.assertNotIn("seated", err)
+
+  def test_unknown_gain_mode_value(self):
+    replies = dict(LEPTON_REPLIES)
+    replies[(uvctypes.SYS_UNIT_ID, 19)] = bytes([7, 0, 0, 0])
+    ok, out, _ = self.run_device_info(replies)
+    self.assertTrue(ok)
+    self.assertIn("Gain mode: unknown (7)\n", out)
+
+
+def fake_set_ctrl(results=None):
+  """Build a uvc_set_ctrl stand-in that records (unit, control, value, size) for each call.
+
+  results maps (unit, control) to what uvc_set_ctrl returns; by default it
+  returns size, the number of bytes sent.
+  """
+  results = results or {}
+  calls = []
+
+  def set_ctrl(devh, unit, control, data, size, req_code):
+    calls.append((unit, control, data._obj.value, size))
+    return results.get((unit, control), size)
+  return set_ctrl, calls
+
+
+class LeptonControlTest(unittest.TestCase):
+
+  def run_control(self, func, *args, results=None, replies=None, **kwargs):
+    set_ctrl, calls = fake_set_ctrl(results)
+    stderr = io.StringIO()
+    with mock.patch.object(uvctypes.libuvc, "uvc_set_ctrl", side_effect=set_ctrl), \
+         mock.patch.object(uvctypes.libuvc, "uvc_get_ctrl", side_effect=fake_get_ctrl(replies or {})), \
+         mock.patch.object(uvctypes.libuvc, "uvc_strerror", return_value=b"Pipe error"), \
+         mock.patch.object(uvctypes.time, "sleep") as sleep, \
+         contextlib.redirect_stderr(stderr):
+      res = func(None, *args, **kwargs)
+    return res, calls, sleep, stderr.getvalue()
+
+  def test_get_gain_mode(self):
+    for raw, mode in ((bytes([0, 0, 0, 0]), uvctypes.GAIN_MODE_HIGH),
+                      (bytes([1, 0, 0, 0]), uvctypes.GAIN_MODE_LOW),
+                      (bytes([2, 0, 0, 0]), uvctypes.GAIN_MODE_AUTO)):
+      res, _, _, err = self.run_control(uvctypes.get_gain_mode, replies={(uvctypes.SYS_UNIT_ID, 19): raw})
+      self.assertEqual(res, mode)
+      self.assertEqual(err, "")
+
+  def test_get_gain_mode_failure(self):
+    res, _, _, err = self.run_control(uvctypes.get_gain_mode,
+                                      replies={(uvctypes.SYS_UNIT_ID, 19): uvctypes.UVC_ERROR_PIPE})
+    self.assertIsNone(res)
+    self.assertIn("could not read gain mode: Pipe error (-9)", err)
+
+  def test_set_gain_mode_runs_an_ffc_by_default(self):
+    res, calls, sleep, err = self.run_control(uvctypes.set_gain_mode, uvctypes.GAIN_MODE_LOW)
+    self.assertEqual(res, 0)
+    self.assertEqual(calls, [(uvctypes.SYS_UNIT_ID, 19, 1, 4), (uvctypes.SYS_UNIT_ID, 17, 0, 1)])
+    sleep.assert_called_once_with(uvctypes.FFC_WAIT_SECONDS)
+    self.assertEqual(err, "")
+
+  def test_set_gain_mode_without_ffc(self):
+    res, calls, sleep, _ = self.run_control(uvctypes.set_gain_mode, uvctypes.GAIN_MODE_AUTO, ffc=False)
+    self.assertEqual(res, 0)
+    self.assertEqual(calls, [(uvctypes.SYS_UNIT_ID, 19, 2, 4)])
+    sleep.assert_not_called()
+
+  def test_set_gain_mode_failure_skips_the_ffc(self):
+    res, calls, sleep, err = self.run_control(uvctypes.set_gain_mode, uvctypes.GAIN_MODE_LOW,
+                                              results={(uvctypes.SYS_UNIT_ID, 19): uvctypes.UVC_ERROR_PIPE})
+    self.assertEqual(res, uvctypes.UVC_ERROR_PIPE)
+    self.assertEqual(len(calls), 1)
+    sleep.assert_not_called()
+    self.assertIn("could not set the gain mode: Pipe error (-9)", err)
+
+  def test_set_gain_mode_reports_a_failed_ffc(self):
+    res, calls, _, err = self.run_control(uvctypes.set_gain_mode, uvctypes.GAIN_MODE_LOW,
+                                          results={(uvctypes.SYS_UNIT_ID, 17): -7})
+    self.assertEqual(res, -7)
+    self.assertEqual(len(calls), 2)
+    self.assertIn("could not run an FFC", err)
+
+  def test_set_gain_mode_rejects_unknown_modes(self):
+    with self.assertRaises(ValueError):
+      self.run_control(uvctypes.set_gain_mode, 3)
+
+  def test_run_ffc(self):
+    res, calls, sleep, _ = self.run_control(uvctypes.run_ffc)
+    self.assertEqual(res, 0)
+    self.assertEqual(calls, [(uvctypes.SYS_UNIT_ID, 17, 0, 1)])
+    sleep.assert_called_once_with(uvctypes.FFC_WAIT_SECONDS)
+
+  def test_run_ffc_short_write(self):
+    res, _, sleep, err = self.run_control(uvctypes.run_ffc, results={(uvctypes.SYS_UNIT_ID, 17): 0})
+    self.assertEqual(res, -1)
+    self.assertIn("could not run an FFC: sent 0 of 1 bytes", err)
+    sleep.assert_not_called()
 
 
 def fake_libusb(version):

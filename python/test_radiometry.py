@@ -100,6 +100,42 @@ class CheckMacosStreamingTest(unittest.TestCase):
 
 
 @unittest.skipIf(numpy is None, "needs NumPy")
+class GainTest(unittest.TestCase):
+
+  def parse(self, argv):
+    with mock.patch.object(radiometry, "colormap_names", return_value=[]):
+      return radiometry.parse_args(argv)
+
+  def test_flag_parses(self):
+    self.assertEqual(self.parse(["--gain", "low"]).gain, "low")
+    self.assertIsNone(self.parse([]).gain)
+
+  def test_rejects_other_values(self):
+    with mock.patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+      self.parse(["--gain", "medium"])
+
+  def apply(self, choice, result):
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(radiometry, "set_gain_mode", return_value=result) as set_gain_mode, \
+         mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+      ok = radiometry.apply_gain("devh", choice)
+    return ok, set_gain_mode, out.getvalue(), err.getvalue()
+
+  def test_sets_the_mode_with_an_ffc(self):
+    for choice, mode in (("high", 0), ("low", 1), ("auto", 2)):
+      ok, set_gain_mode, out, _ = self.apply(choice, 0)
+      self.assertTrue(ok)
+      set_gain_mode.assert_called_once_with("devh", mode)
+    self.assertEqual(out, "gain mode set to Auto (ran an FFC)\n")
+
+  def test_failure(self):
+    ok, _, out, err = self.apply("low", -9)
+    self.assertFalse(ok)
+    self.assertEqual(out, "")
+    self.assertIn("could not set the gain mode to Low", err)
+
+
+@unittest.skipIf(numpy is None, "needs NumPy")
 class QuitKeyTest(unittest.TestCase):
 
   def test_keys(self):

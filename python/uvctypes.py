@@ -2,6 +2,7 @@ from ctypes import *
 import os
 import platform
 import sys
+import time
 
 # Set LIBUVC_PATH to the full path of the libuvc shared library to load that
 # file instead of searching the default locations.
@@ -250,6 +251,23 @@ RAD_UNIT_ID = 5
 SYS_UNIT_ID = 6
 VID_UNIT_ID = 7
 
+# Extension unit controls used by the gain mode and FFC helpers.
+SYS_RUN_FFC_CONTROL = 17
+SYS_GAIN_MODE_CONTROL = 19
+
+# Lepton gain modes, a 4-byte little-endian value in SYS_GAIN_MODE_CONTROL.
+GAIN_MODE_HIGH = 0
+GAIN_MODE_LOW = 1
+GAIN_MODE_AUTO = 2
+GAIN_MODE_NAMES = {
+  GAIN_MODE_HIGH: "High",
+  GAIN_MODE_LOW: "Low",
+  GAIN_MODE_AUTO: "Auto",
+}
+
+# Seconds to wait after starting an FFC before using the frames again.
+FFC_WAIT_SECONDS = 2.0
+
 # enum uvc_frame_format values that are the same in libuvc 0.0.6 and later.
 UVC_FRAME_FORMAT_UYVY = 4
 UVC_FRAME_FORMAT_RGB = 5
@@ -325,6 +343,58 @@ def read_extension_unit(devh, unit, control, data, size, name):
     res = -1
   return res
 
+def write_extension_unit(devh, unit, control, data, size, action):
+  """Write a Lepton value or run a Lepton command through a PureThermal extension unit.
+
+  uvc_set_ctrl returns the number of bytes written, or a negative uvc_error_t.
+  Returns 0 on success, otherwise prints why the write failed and returns the
+  error code (or -1 for a short write).
+  """
+  res = set_extension_unit(devh, unit, control, data, size)
+  if res == size:
+    return 0
+  if res < 0:
+    print("could not {0}: {1} ({2})".format(action, uvc_error_name(res), res), file=sys.stderr)
+  else:
+    print("could not {0}: sent {1} of {2} bytes".format(action, res, size), file=sys.stderr)
+    res = -1
+  return res
+
+def gain_mode_name(mode):
+  return GAIN_MODE_NAMES.get(mode, "unknown ({0})".format(mode))
+
+def get_gain_mode(devh):
+  """Return the Lepton's gain mode (GAIN_MODE_HIGH, _LOW or _AUTO), or None if it could not be read."""
+  mode = c_uint32()
+  if read_extension_unit(devh, SYS_UNIT_ID, SYS_GAIN_MODE_CONTROL, byref(mode), 4, "gain mode") != 0:
+    return None
+  return mode.value
+
+def run_ffc(devh, wait=FFC_WAIT_SECONDS):
+  """Run a flat field correction (FFC) and wait for it to finish.
+
+  Returns 0 on success, otherwise prints why it failed and returns the error code.
+  """
+  res = write_extension_unit(devh, SYS_UNIT_ID, SYS_RUN_FFC_CONTROL, byref(c_uint8(0)), 1, "run an FFC")
+  if res == 0 and wait:
+    time.sleep(wait)
+  return res
+
+def set_gain_mode(devh, mode, ffc=True):
+  """Set the Lepton's gain mode, then by default run an FFC and wait for it.
+
+  After a switch to Low gain, radiometric temperatures were wrong until an FFC ran.
+  The gain mode read High again after the board was unplugged and plugged in.
+  Returns 0 on success, otherwise prints why it failed and returns the error code.
+  """
+  if mode not in GAIN_MODE_NAMES:
+    raise ValueError("unknown gain mode {0}".format(mode))
+  res = write_extension_unit(devh, SYS_UNIT_ID, SYS_GAIN_MODE_CONTROL, byref(c_uint32(mode)), 4,
+                             "set the gain mode")
+  if res == 0 and ffc:
+    res = run_ffc(devh)
+  return res
+
 def decode_part_number(raw):
   """Return the part number text, which the Lepton pads with NUL bytes."""
   return raw.split(b"\0", 1)[0].decode("ascii", errors="replace")
@@ -340,9 +410,9 @@ def decode_serial_number(raw):
   return int.from_bytes(raw[:8], "little")
 
 def print_device_info(devh):
-  """Print the Lepton's software version, part number and serial number.
+  """Print the Lepton's software version, part number, serial number and gain mode.
 
-  Returns True if all three were read.
+  Returns True if all four were read.
   """
   errors = []
 
@@ -371,9 +441,16 @@ def print_device_info(devh):
   else:
     errors.append(res)
 
-  if UVC_ERROR_PIPE in errors:
+  # A failed gain mode read alone does not show that the Lepton is unseated,
+  # so it does not add to the errors that trigger the stall hint.
+  stalled = UVC_ERROR_PIPE in errors
+  gain_mode = get_gain_mode(devh)
+  if gain_mode is not None:
+    print("Gain mode: {0}".format(gain_mode_name(gain_mode)))
+
+  if stalled:
     print(LEPTON_STALL_HINT, file=sys.stderr)
-  return not errors
+  return not errors and gain_mode is not None
 
 def uvc_iter_formats(devh):
   p_format_desc = libuvc.uvc_get_format_descs(devh)

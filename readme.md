@@ -20,6 +20,7 @@ quick start, then the example that fits your project.
 - [Raspberry Pi](#raspberry-pi)
 - [Windows](#windows)
 - [macOS](#macos)
+- [Lepton controls](#lepton-controls)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
 
@@ -82,8 +83,9 @@ them read the raw 16-bit (Y16) data and the Lepton's settings over the UVC exten
   Fahrenheit. It converts each pixel from hundredths of a kelvin, so its temperatures are meaningful only on a
   radiometric Lepton. It uses the first Y16 frame size the board lists. Add `--colormap` with an OpenCV color map
   name (for example `--colormap inferno`) for a color image. Close the image window, or press Esc or q in it, to
-  exit. If no frame arrives for 10 seconds (change with `--timeout`), it exits with an error.
-- `uvc-deviceinfo.py` prints the Lepton's software version, part number and serial number.
+  exit. If no frame arrives for 10 seconds (change with `--timeout`), it exits with an error. `--gain` sets the
+  Lepton's gain mode before streaming (see [Lepton controls](#lepton-controls)).
+- `uvc-deviceinfo.py` prints the Lepton's software version, part number, serial number and gain mode.
 
 Both need [libuvc](https://github.com/libuvc/libuvc) 0.0.6 or later. Debian and Ubuntu package it as `libuvc0`:
 
@@ -307,6 +309,46 @@ A video preview and recording example built on AVFoundation, lightly modified fr
 Open `avfoundation/PT1Recorder.xcodeproj` in Xcode and build it. See [`avfoundation/readme.md`](avfoundation/readme.md)
 for how it works.
 
+
+## Lepton controls
+
+`python/uvctypes.py` has helpers that read and change Lepton settings over the board's UVC extension units. They
+were tested on a PureThermal 3 (firmware 1.3.1) with a Lepton 3.5. Each helper takes a libuvc device handle, such
+as the one `open_purethermal_or_exit(ctx)` returns in `uvc-deviceinfo.py`, and prints why it failed if the board
+rejects the request.
+
+### Gain mode
+
+The gain mode is a 4-byte little-endian value in control 19 of the SYS extension unit (unit 6):
+
+| Value | Gain mode | uvctypes constant |
+| --- | --- | --- |
+| 0 | High | `GAIN_MODE_HIGH` |
+| 1 | Low | `GAIN_MODE_LOW` |
+| 2 | Auto | `GAIN_MODE_AUTO` |
+
+`uvc-deviceinfo.py` prints the current gain mode. `uvc-radiometry.py --gain high`, `--gain low` or `--gain auto`
+sets it after opening the board and before streaming. Without `--gain`, it leaves the gain mode as it is. From
+Python:
+
+    mode = get_gain_mode(devh)          # GAIN_MODE_HIGH, GAIN_MODE_LOW, GAIN_MODE_AUTO, or None if the read failed
+    set_gain_mode(devh, GAIN_MODE_LOW)  # returns 0 on success
+
+After switching to Low gain, the radiometric temperatures were wrong until a flat field correction (FFC) ran: the
+scene's temperatures were compressed and the room read about 15 °C too warm. After an FFC, Low gain showed the scene's
+full temperature spread again, though its readings were about 6 °C above High gain's in this test (accuracy in Low
+gain was not assessed further). So `set_gain_mode` runs an FFC and waits 2 seconds for it by default, and `--gain`
+does the same. Pass `ffc=False` to skip it. `run_ffc(devh)` runs an FFC on its own.
+
+The gain mode is not kept: after the board was unplugged and plugged in again, it read High. Set it again each time
+the board is plugged in, for example with `--gain`.
+
+### Temperature range
+
+`uvc-radiometry.py` reads each pixel as hundredths of a kelvin. The Lepton's TLinear resolution (control 50 of the
+RAD extension unit, unit 5) read 1 in both High and Low gain, and the pixel values fit 0.01 K per count. At that
+scale the 16-bit pixel value tops out at 655.35 K, about 382 °C. Changing the TLinear resolution has not been tested
+with these examples.
 
 ## Troubleshooting
 

@@ -163,6 +163,22 @@ class WindowWatch(object):
       return False
     return self.seen
 
+# --gain choices, in the order the help lists them.
+GAIN_CHOICES = {
+  "high": GAIN_MODE_HIGH,
+  "low": GAIN_MODE_LOW,
+  "auto": GAIN_MODE_AUTO,
+}
+
+def apply_gain(devh, choice):
+  """Set the gain mode named by --gain and run an FFC. Returns True on success."""
+  mode = GAIN_CHOICES[choice]
+  if set_gain_mode(devh, mode) != 0:
+    print("Not streaming: could not set the gain mode to {0}.".format(gain_mode_name(mode)), file=sys.stderr)
+    return False
+  print("gain mode set to {0} (ran an FFC)".format(gain_mode_name(mode)))
+  return True
+
 def parse_args(argv=None):
   parser = argparse.ArgumentParser(
     description="Stream raw Y16 frames from a PureThermal board through libuvc and mark the coldest and"
@@ -174,6 +190,9 @@ def parse_args(argv=None):
   parser.add_argument("--allow-macos-crash-risk", action="store_true",
                       help="stream on macOS 26 or later even with a libusb version that may crash macOS"
                            " (save your work first)")
+  parser.add_argument("--gain", choices=list(GAIN_CHOICES),
+                      help="set the Lepton's gain mode and run an FFC before streaming"
+                           " (default: leave the gain mode as it is)")
   return parser.parse_args(argv)
 
 def main(argv=None):
@@ -195,6 +214,8 @@ def main(argv=None):
 
     try:
       print_device_info(devh)
+      if args.gain and not apply_gain(devh, args.gain):
+        exit(1)
       print_device_formats(devh)
 
       y16_format = uvc_find_format_by_guid(devh, VS_FMT_GUID_Y16)
