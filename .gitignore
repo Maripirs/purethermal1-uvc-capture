@@ -1,5 +1,17 @@
 autom4te.cache
-config.*
+v4l2/config.*
 stamp-h1
 libtool
 *.o
+
+# V4L2 example build output (autogen.sh, configure, make)
+v4l2/Makefile
+v4l2/Makefile.in
+v4l2/grab/Makefile
+v4l2/grab/Makefile.in
+v4l2/aclocal.m4
+v4l2/configure
+v4l2/grab/.deps/
+v4l2/grab/pt1-v4l2-grab
+v4l2/m4/*
+!v4l2/m4/.gitkeep

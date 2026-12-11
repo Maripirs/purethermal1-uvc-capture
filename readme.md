@@ -158,16 +158,18 @@ Then build:
 
 #### pt1-v4l2-grab
 
-Grabs 20 frames from `/dev/video0` and writes each raw YUYV frame, with a PPM header, to `out000.ppm` through
-`out019.ppm` in the current directory, so the files are not ordinary viewable images. The device path is set in the
-source (`dev_name` in `pt1-v4l2-grab.c`).
+Grabs 20 frames as RGB24, converted by libv4l, and writes each as a PPM image, `out000.ppm` through `out019.ppm`, in
+the current directory. It opens `/dev/video0` unless you give another device; `v4l2-ctl --list-devices` shows which
+one is the PureThermal.
 
     grab/pt1-v4l2-grab
+    grab/pt1-v4l2-grab /dev/video2
 
 #### uvcdynctrl
 
 `v4l2/uvcdynctrl/pt1.xml` maps the Lepton's CCI functions, exposed as UVC extension units, to standard V4L2 controls
-using libwebcam's `uvcdynctrl`. Install it, then load the mapping:
+using libwebcam's `uvcdynctrl`. Debian 12 and 13 and Ubuntu 24.04 package it; Debian 11 does not. Install it, then
+load the mapping:
 
     sudo apt-get install uvcdynctrl
     cd uvcdynctrl
@@ -199,6 +201,36 @@ Set a control, for example to select a color palette:
     v4l2-ctl -c lep_cid_vid_lut_select=1
 
 See the Lepton SDK header files for the meaning of each enumeration value.
+
+Not every control in `pt1.xml` can become a V4L2 control. The Linux `uvcvideo` driver maps a control only when the
+mapping is 32 bits or smaller and of type integer, boolean, button or menu, so the 13 controls mapped as 64-bit
+integers (for example `LEP_CID_AGC_ROI` and `LEP_CID_SYS_FLIR_SERIAL_NUMBER`) and the 18 mapped as strings (for example
+`LEP_CID_SYS_FFC_SHUTTER_MODE_OBJ`) fail to load. `uvcdynctrl` prints an error for most of them, and its summary
+counts all 31 as failed.
+
+`uvcdynctrl -G` and `-S` read and write a control by extension unit ID and selector, without the mapping, so they
+also reach controls the mapping cannot load. For example, the FFC shutter mode object (SYS unit, selector 16) and
+the color palette (VID unit, selector 2):
+
+    uvcdynctrl -d /dev/video0 -G 6:16 2>/dev/null
+    uvcdynctrl -d /dev/video0 -S 7:2 '(LE)0x01000000' 2>/dev/null
+
+A value to set is hex covering the control's full size, little-endian unless prefixed with `(BE)`. `uvcdynctrl` also
+prints libwebcam warnings to stderr, which `2>/dev/null` hides.
+
+The Python examples use these extension unit IDs:
+
+| Lepton module | Unit ID |
+| --- | --- |
+| AGC | 3 |
+| OEM | 4 |
+| RAD | 5 |
+| SYS | 6 |
+| VID | 7 |
+
+`lsusb -v -d 1e4e:` lists each extension unit's `bUnitID` and `guidExtensionCode` if you need to check them. The
+selector of each control is its `XU_LEP_CID_*` constant in `pt1.xml`. See FLIR's Lepton Software Interface
+Description Document for the layout of each value.
 
 
 ## Raspberry Pi

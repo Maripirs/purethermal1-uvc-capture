@@ -59,9 +59,12 @@ int main(int argc, char **argv)
         FILE                            *fout;
         struct buffer                   *buffers;
 
+        if (argc > 1)
+                dev_name = argv[1];
+
         fd = v4l2_open(dev_name, O_RDWR | O_NONBLOCK, 0);
         if (fd < 0) {
-                perror("Cannot open device");
+                fprintf(stderr, "Cannot open device %s: %s\n", dev_name, strerror(errno));
                 exit(EXIT_FAILURE);
         }
 
@@ -69,10 +72,10 @@ int main(int argc, char **argv)
         fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         fmt.fmt.pix.width       = 80;
         fmt.fmt.pix.height      = 60;
-        fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+        fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_RGB24;
         fmt.fmt.pix.field       = V4L2_FIELD_NONE;
         xioctl(fd, VIDIOC_S_FMT, &fmt);
-        if (fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_YUYV) {
+        if (fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_RGB24) {
                 printf("Libv4l didn't accept RGB24 format. Can't proceed.\n");
                 exit(EXIT_FAILURE);
         }
@@ -127,10 +130,14 @@ int main(int argc, char **argv)
                         tv.tv_usec = 0;
 
                         r = select(fd + 1, &fds, NULL, NULL, &tv);
-                } while ((r == -1 && (errno = EINTR)));
+                } while (r == -1 && errno == EINTR);
                 if (r == -1) {
                         perror("select");
                         return errno;
+                }
+                if (r == 0) {
+                        fprintf(stderr, "Timed out waiting for a frame\n");
+                        exit(EXIT_FAILURE);
                 }
 
                 CLEAR(buf);
